@@ -6,10 +6,16 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      action:
+        description: "Terraform action (needs AWS credentials in repository secrets)"
+        required: true
+        type: choice
+        options: [plan, apply, destroy]
+        default: plan
 
 permissions:
   contents: read
-  pull-requests: write
 
 env:
   TF_VERSION: "1.7.5"
@@ -17,6 +23,7 @@ env:
   WORKING_DIR: "environments/prod"
 
 jobs:
+  # Runs on every push and pull request. Does not touch AWS.
   validate:
     runs-on: ubuntu-latest
     steps:
@@ -33,40 +40,14 @@ jobs:
         working-directory: ${{ env.WORKING_DIR }}
         run: terraform validate
 
-  plan:
+  # Manual only. Nothing is planned or applied on push, because the AWS
+  # environment is not kept running. Start the workflow by hand and pick
+  # the action.
+  terraform:
+    name: terraform ${{ inputs.action }}
     needs: validate
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request' || github.event_name == 'push'
-    env:
-      TF_VAR_database_url: ${{ secrets.DATABASE_URL }}
-      TF_VAR_jwt_secret: ${{ secrets.JWT_SECRET }}
-      TF_VAR_admin_password: ${{ secrets.ADMIN_PASSWORD }}
-      TF_VAR_new_relic_license_key: ${{ secrets.NEW_RELIC_LICENSE_KEY }}
-      TF_VAR_notify_lambda_url: ${{ secrets.NOTIFY_LAMBDA_URL }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: aws-actions/configure-aws-credentials@v4
-        with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: ${{ env.AWS_REGION }}
-      - uses: hashicorp/setup-terraform@v3
-        with:
-          terraform_version: ${{ env.TF_VERSION }}
-      - working-directory: ${{ env.WORKING_DIR }}
-        run: terraform init
-      - working-directory: ${{ env.WORKING_DIR }}
-        run: terraform plan -refresh=false -target=module.vpc -target=module.eks -out=tfplan
-      - uses: actions/upload-artifact@v4
-        with:
-          name: tfplan
-          path: ${{ env.WORKING_DIR }}/tfplan
-          retention-days: 5
-
-  apply:
-    needs: plan
-    runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     environment:
       name: production
     env:
@@ -85,7 +66,20 @@ jobs:
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: ${{ env.TF_VERSION }}
-      - working-directory: ${{ env.WORKING_DIR }}
+      - name: init
+        working-directory: ${{ env.WORKING_DIR }}
         run: terraform init
-      - working-directory: ${{ env.WORKING_DIR }}
+      # The pipeline targets the VPC and EKS modules only: the Kubernetes
+      # resources need kubeconfig auth that the runner does not have.
+      - name: plan
+        if: inputs.action == 'plan'
+        working-directory: ${{ env.WORKING_DIR }}
+        run: terraform plan -refresh=false -target=module.vpc -target=module.eks
+      - name: apply
+        if: inputs.action == 'apply'
+        working-directory: ${{ env.WORKING_DIR }}
         run: terraform apply -auto-approve -refresh=false -target=module.vpc -target=module.eks
+      - name: destroy
+        if: inputs.action == 'destroy'
+        working-directory: ${{ env.WORKING_DIR }}
+        run: terraform destroy -auto-approve -target=module.eks -target=module.vpc
