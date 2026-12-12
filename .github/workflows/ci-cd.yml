@@ -44,7 +44,7 @@ jobs:
   # environment is not kept running. Start the workflow by hand and pick
   # the action.
   terraform:
-    name: terraform ${{ inputs.action }}
+    name: terraform (manual)
     needs: validate
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
